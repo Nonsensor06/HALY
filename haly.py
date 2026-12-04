@@ -824,13 +824,137 @@ def analyze_screen():
         return f"Nie udało się przeanalizować ekranu: {e}"
 
 
+def mask_screen_region(screenshot, region, keep_rects):
+    """
+    Zwraca kopię zrzutu z obszarem `region` zamalowanym na czarno, z wyjątkiem
+    części przykrytych przez okna z `keep_rects` (te zostają nietknięte).
+    Prostokąty: (left, top, right, bottom) w pikselach ekranu.
+    """
+    from PIL import ImageDraw
+
+    masked = screenshot.copy()
+    width, height = masked.size
+
+    def clip(rect):
+        left, top, right, bottom = rect
+        return max(0, left), max(0, top), min(width, right), min(height, bottom)
+
+    left, top, right, bottom = clip(region)
+    if right <= left or bottom <= top:
+        return masked
+
+    ImageDraw.Draw(masked).rectangle((left, top, right - 1, bottom - 1), fill="black")
+    for keep in keep_rects:
+        keep_left, keep_top, keep_right, keep_bottom = clip(keep)
+        box = (max(left, keep_left), max(top, keep_top),
+               min(right, keep_right), min(bottom, keep_bottom))
+        if box[2] > box[0] and box[3] > box[1]:
+            masked.paste(screenshot.crop(box), box[:2])
+    return masked
+
+
+def window_rect(hwnd):
+    """Widoczne granice okna (bez niewidocznych ramek/cieni Windows 10/11)."""
+    import ctypes
+    import ctypes.wintypes
+    import win32gui
+
+    rect = ctypes.wintypes.RECT()
+    DWMWA_EXTENDED_FRAME_BOUNDS = 9
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(
+        hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(rect), ctypes.sizeof(rect)
+    ) == 0:
+        return rect.left, rect.top, rect.right, rect.bottom
+    return win32gui.GetWindowRect(hwnd)
+
+
+def find_own_console_window():
+    """
+    Okno, w którym widać konsolę HALY. W Windows Terminal GetConsoleWindow()
+    zwraca niewidoczne pseudo-okno, którego właścicielem jest okno terminala;
+    w klasycznym cmd/conhost to samo okno konsoli.
+    """
+    import ctypes
+    import win32con
+    import win32gui
+
+    console = ctypes.windll.kernel32.GetConsoleWindow()
+    if not console:
+        return None
+    return win32gui.GetWindow(console, win32con.GW_OWNER) or console
+
+
+def visible_rects_above(hwnd):
+    """
+    Prostokąty widocznych okien leżących nad `hwnd` w kolejności Z.
+    Zwraca None, jeśli `hwnd` nie został znaleziony wśród okien.
+    """
+    import ctypes
+    import win32con
+    import win32gui
+
+    rects = []
+    found = []
+
+    def callback(other, _):
+        if other == hwnd:
+            found.append(True)
+            return False
+        if not win32gui.IsWindowVisible(other) or win32gui.IsIconic(other):
+            return True
+        if win32gui.GetWindowLong(other, win32con.GWL_EXSTYLE) & win32con.WS_EX_TRANSPARENT:
+            return True
+        cloaked = ctypes.c_int(0)
+        DWMWA_CLOAKED = 14
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            other, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+        )
+        if cloaked.value:
+            return True
+        left, top, right, bottom = window_rect(other)
+        if right > left and bottom > top:
+            rects.append((left, top, right, bottom))
+        return True
+
+    try:
+        win32gui.EnumWindows(callback, None)
+    except Exception:
+        # pywin32 zgłasza wyjątek, gdy callback przerywa wyliczanie (False).
+        pass
+    return rects if found else None
+
+
+def hide_own_console(screenshot):
+    """
+    Zamalowuje na zrzucie widoczną część okna konsoli HALY, żeby MAI-UI nie
+    "klikał" w tekst poleceń wypisany w konsoli (np. "kliknij menu Plik").
+    Przy jakimkolwiek problemie zwraca zrzut bez zmian.
+    """
+    try:
+        import win32gui
+
+        console = find_own_console_window()
+        if not console or not win32gui.IsWindowVisible(console) or win32gui.IsIconic(console):
+            return screenshot
+        above = visible_rects_above(console)
+        if above is None:
+            return screenshot
+        region = window_rect(console)
+        print(f"DEBUG CONSOLE MASK: {region}")
+        return mask_screen_region(screenshot, region, above)
+    except Exception as error:
+        print(f"DEBUG CONSOLE MASK SKIPPED: {error}")
+        return screenshot
+
+
 def click_target(target):
     target = target.strip()
     if not target:
         return "Podaj opis celu do kliknięcia."
 
     try:
-        screenshot = ImageGrab.grab()
+        # Konsola HALY jest zamalowana, żeby model nie trafiał w jej tekst.
+        screenshot = hide_own_console(ImageGrab.grab())
         screen_width, screen_height = screenshot.size
 
         def parse_content(response):
