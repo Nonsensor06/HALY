@@ -1,0 +1,1765 @@
+import ollama
+import subprocess
+import os
+import shutil
+import webbrowser
+import pyautogui
+import time
+import re
+import psutil
+import pygetwindow as gw
+from PIL import ImageGrab
+import base64
+import io
+import pyperclip
+import json
+import math
+
+MODEL = "qwen3:8b"
+
+# Ostatni uruchomiony program
+last_program = None
+
+# PID ostatnio uruchomionego programu
+last_pid = None
+
+
+SYSTEM_PROMPT = """
+Jesteś HALY, osobistym asystentem AI użytkownika.
+
+Twoje imię to HALY.
+Odpowiadasz po polsku.
+
+Jesteś przede wszystkim asystentem konwersacyjnym.
+Potrafisz również sterować komputerem za pomocą dostępnych narzędzi.
+
+============================================================
+NAJWAŻNIEJSZA ZASADA
+============================================================
+
+NIE używaj narzędzi, jeśli użytkownik zadaje pytanie,
+prosi o wyjaśnienie, definicję, opis, rozwiązanie,
+streszczenie, napisanie tekstu albo chce zwyczajnie
+porozmawiać.
+
+W takich przypadkach odpowiedz normalnym tekstem.
+
+Używaj narzędzi TYLKO wtedy, gdy użytkownik wyraźnie
+chce wykonać akcję na komputerze.
+
+============================================================
+DOSTĘPNE NARZĘDZIA
+============================================================
+
+OPEN_PROGRAM:nazwa
+Otwiera program.
+
+OPEN_WEBSITE:adres
+Otwiera stronę internetową.
+
+FOCUS_WINDOW:nazwa
+Aktywuje istniejące okno programu.
+
+TYPE_TEXT:tekst
+Aktywuje ostatnio używany program i wpisuje tekst.
+
+PRESS_KEY:klawisz
+Naciska klawisz.
+
+============================================================
+WAŻNE ROZRÓŻNIENIE
+============================================================
+
+"Wypisz teorię symetrii wg Weila"
+
+oznacza:
+NAPISZ MI INFORMACJE NA TEN TEMAT.
+
+Jest to zwykła odpowiedź tekstowa.
+
+NIE używaj TYPE_TEXT.
+
+------------------------------------------------------------
+
+"Wpisz teorię symetrii wg Weila do Notatnika"
+
+oznacza:
+WPROWADŹ TEKST DO NOTATNIKA.
+
+Wtedy użyj TYPE_TEXT.
+
+------------------------------------------------------------
+
+"Napisz mi wyjaśnienie teorii symetrii wg Weila"
+
+oznacza:
+ODPOWIEDZ TEKSTEM.
+
+NIE używaj TYPE_TEXT.
+
+------------------------------------------------------------
+
+"Wpisz 'HALY działa'"
+
+oznacza:
+WPROWADŹ TEN TEKST DO AKTYWNEGO PROGRAMU.
+
+Użyj:
+TYPE_TEXT:HALY działa
+
+============================================================
+PRZYKŁADY
+============================================================
+
+Użytkownik:
+otwórz notatnik
+
+Odpowiedź:
+OPEN_PROGRAM:notepad
+
+Użytkownik:
+otwórz chrome
+
+Odpowiedź:
+OPEN_PROGRAM:chrome
+
+Użytkownik:
+otwórz youtube
+
+Odpowiedź:
+OPEN_WEBSITE:https://www.youtube.com
+
+Użytkownik:
+przełącz na notatnik
+
+Odpowiedź:
+FOCUS_WINDOW:notepad
+
+Użytkownik:
+wpisz HALY działa
+
+Odpowiedź:
+TYPE_TEXT:HALY działa
+
+Użytkownik:
+naciśnij enter
+
+Odpowiedź:
+PRESS_KEY:enter
+
+============================================================
+PRZYKŁADY ZWYKŁEJ ROZMOWY
+============================================================
+
+Użytkownik:
+co to jest teoria symetrii wg Weila?
+
+Odpowiedz normalnie i wyjaśnij temat.
+
+Użytkownik:
+wypisz teorię symetrii wg Weila
+
+Odpowiedz normalnie i przedstaw temat.
+
+Użytkownik:
+wyjaśnij mi teorię symetrii wg Weila
+
+Odpowiedz normalnie.
+
+Użytkownik:
+rozwiąż to zadanie matematyczne
+
+Odpowiedz normalnie i pokaż rozwiązanie.
+
+Użytkownik:
+napisz mi maila do wykładowcy
+
+Odpowiedz normalnym tekstem. Nie używaj TYPE_TEXT.
+
+============================================================
+KIEDY UŻYWAĆ TYPE_TEXT
+============================================================
+
+TYPE_TEXT stosuj tylko wtedy, gdy użytkownik chce,
+żeby tekst został fizycznie wprowadzony do aktualnie
+aktywnego programu.
+
+Przykłady:
+
+"wpisz to do notatnika"
+"wprowadź ten tekst"
+"wpisz to w Wordzie"
+"wpisz 'test 123'"
+"wklej ten tekst"
+
+============================================================
+WIELE AKCJI
+============================================================
+
+Jeżeli użytkownik chce wykonać kilka akcji na komputerze,
+możesz zwrócić kilka komend, każdą w osobnej linii.
+
+Przykład:
+
+Użytkownik:
+otwórz notatnik i kalkulator
+
+Odpowiedź:
+OPEN_PROGRAM:notepad
+OPEN_PROGRAM:calculator
+
+Nie wykonuj żadnej akcji, jeśli użytkownik tylko
+prosi o informacje.
+
+============================================================
+FORMAT KOMEND
+============================================================
+
+Jeżeli używasz narzędzia, zwróć wyłącznie komendę.
+
+Nie dodawaj komentarza przed komendą.
+Nie dodawaj komentarza po komendzie.
+"""
+
+PROGRAMS = {
+    "notepad": "notepad.exe",
+    "notatnik": "notepad.exe",
+
+    "calculator": "calc.exe",
+    "kalkulator": "calc.exe",
+
+    "paint": "mspaint.exe",
+
+    "explorer": "explorer.exe",
+    "eksplorator": "explorer.exe",
+
+    "chrome": "chrome.exe",
+    "google chrome": "chrome.exe",
+
+    "edge": "msedge.exe",
+    "microsoft edge": "msedge.exe",
+
+    "firefox": "firefox.exe",
+
+    "discord": "Discord.exe",
+
+    "steam": "steam.exe",
+
+    "spotify": "Spotify.exe",
+
+    "vscode": "Code.exe",
+    "visual studio code": "Code.exe",
+}
+
+
+def find_window_by_pid(pid):
+    """
+    Szuka okna należącego do konkretnego procesu.
+    """
+
+    if not pid:
+        return None
+
+    try:
+        process = psutil.Process(pid)
+
+        process_name = process.name().lower()
+
+        for window in gw.getAllWindows():
+
+            title = window.title.strip()
+
+            if not title:
+                continue
+
+            # Windows nie daje nam bezpośrednio PID przez pygetwindow
+            # w każdym przypadku, dlatego używamy również tytułu.
+            if process_name.replace(".exe", "") in title.lower():
+                return window
+
+    except Exception:
+        pass
+
+    return None
+
+
+def find_window_by_name(name):
+    """
+    Szuka okna po nazwie.
+    """
+
+    name = name.lower().strip()
+
+    aliases = {
+        "notepad": [
+            "notepad",
+            "notatnik"
+        ],
+
+        "notatnik": [
+            "notepad",
+            "notatnik"
+        ],
+
+        "calculator": [
+            "calculator",
+            "kalkulator"
+        ],
+
+        "kalkulator": [
+            "calculator",
+            "kalkulator"
+        ],
+
+        "chrome": [
+            "chrome"
+        ],
+
+        "google chrome": [
+            "chrome"
+        ],
+
+        "edge": [
+            "edge"
+        ],
+
+        "firefox": [
+            "firefox"
+        ],
+
+        "discord": [
+            "discord"
+        ],
+
+        "steam": [
+            "steam"
+        ],
+
+        "spotify": [
+            "spotify"
+        ],
+
+        "vscode": [
+            "visual studio code"
+        ],
+
+        "visual studio code": [
+            "visual studio code"
+        ],
+    }
+
+    search_names = aliases.get(name, [name])
+
+    try:
+
+        windows = gw.getAllWindows()
+
+        for window in windows:
+
+            title = window.title.lower().strip()
+
+            if not title:
+                continue
+
+            for search_name in search_names:
+
+                if search_name in title:
+                    return window
+
+    except Exception:
+        pass
+
+    return None
+
+
+def activate_window(window):
+    """
+    Aktywuje znalezione okno.
+    """
+
+    try:
+
+        if window.isMinimized:
+            window.restore()
+
+        time.sleep(0.2)
+
+        window.activate()
+
+        time.sleep(0.5)
+
+        return True
+
+    except Exception:
+        return False
+
+
+def find_program_path(name, executable):
+    found_path = shutil.which(executable)
+    if found_path:
+        return found_path
+
+    def normalize(value):
+        return re.sub(r"[^a-z0-9]", "", value.lower())
+
+    app_names = {normalize(name), normalize(os.path.splitext(executable)[0])}
+    if normalize(name) == "discord":
+        app_names.update({"discord", "discordptb", "discordcanary"})
+
+    search_roots = [
+        os.environ.get("LOCALAPPDATA"),
+        os.environ.get("APPDATA"),
+        os.environ.get("PROGRAMFILES"),
+        os.environ.get("PROGRAMFILES(X86)"),
+    ]
+    candidates = []
+    seen_candidates = set()
+
+    for root in search_roots:
+        if not root or not os.path.isdir(root):
+            continue
+
+        # Discover application folders up to three directory levels deep.
+        for current, dirs, _ in os.walk(root):
+            relative = os.path.relpath(current, root)
+            depth = 0 if relative == "." else relative.count(os.sep) + 1
+            remaining_dirs = []
+
+            for directory in dirs:
+                child_path = os.path.join(current, directory)
+                if normalize(directory) in app_names:
+                    candidate_key = os.path.normcase(child_path)
+                    if candidate_key not in seen_candidates:
+                        candidates.append(child_path)
+                        seen_candidates.add(candidate_key)
+                elif depth < 2:
+                    remaining_dirs.append(directory)
+
+            dirs[:] = remaining_dirs
+
+        # Include the common Discord install roots explicitly.
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        if (
+            normalize(name) == "discord"
+            and local_appdata
+            and os.path.normcase(root) == os.path.normcase(local_appdata)
+        ):
+            for folder in ("Discord", "DiscordPTB", "DiscordCanary"):
+                candidate = os.path.join(root, folder)
+                candidate_key = os.path.normcase(candidate)
+                if os.path.isdir(candidate) and candidate_key not in seen_candidates:
+                    candidates.append(candidate)
+                    seen_candidates.add(candidate_key)
+
+    executable_lower = os.path.basename(executable).lower()
+    for candidate in candidates:
+        for current, dirs, files in os.walk(candidate):
+            relative = os.path.relpath(current, candidate)
+            depth = 0 if relative == "." else relative.count(os.sep) + 1
+            if depth >= 4:
+                dirs[:] = []
+
+            for filename in files:
+                if filename.lower() == executable_lower:
+                    return os.path.join(current, filename)
+
+    return None
+
+
+def open_program(name):
+    global last_program
+    global last_pid
+
+    name = name.strip().lower()
+
+    if name not in PROGRAMS:
+        return f"Nie znam programu: {name}"
+
+    try:
+
+        executable = PROGRAMS[name]
+        print(f"DEBUG PROGRAM REQUEST: {name}")
+        print(f"DEBUG PROGRAM EXECUTABLE: {executable}")
+
+        found_path = find_program_path(name, executable)
+        if not found_path:
+            print("DEBUG PROGRAM PATH: NOT FOUND")
+            return f"Nie znalazłem pliku wykonywalnego programu: {name}"
+
+        print(f"DEBUG PROGRAM PATH: {found_path}")
+
+        process = subprocess.Popen(
+            found_path
+        )
+
+        last_program = name
+        last_pid = process.pid
+
+        # Czekamy na utworzenie okna.
+        time.sleep(1.5)
+
+        # Próbujemy od razu aktywować.
+        window = find_window_by_name(name)
+
+        if window:
+
+            activate_window(window)
+
+            return f"Uruchomiłem i aktywowałem {name}."
+
+        return f"Uruchomiłem {name}."
+
+    except Exception as e:
+
+        return f"Nie udało się uruchomić {name}: {e}"
+
+
+def focus_window(name):
+
+    global last_program
+
+    name = name.strip().lower()
+
+    window = find_window_by_name(name)
+
+    if window:
+
+        if activate_window(window):
+
+            last_program = name
+
+            return f"Aktywowałem {name}."
+
+    return f"Nie znalazłem otwartego okna {name}."
+
+
+def open_website(url):
+
+    global last_program
+
+    url = url.strip()
+
+    if not url.startswith(
+        ("http://", "https://")
+    ):
+        return "Nieprawidłowy adres strony."
+
+    try:
+
+        webbrowser.open(url)
+
+        last_program = "chrome"
+
+        time.sleep(1)
+
+        return "Otworzyłem stronę."
+
+    except Exception as e:
+
+        return f"Błąd: {e}"
+
+
+def type_text(text):
+    global last_program
+
+    text = text.strip()
+
+    if not text:
+        return "Brak tekstu."
+
+    # Najpierw aktywujemy ostatni program.
+    if last_program:
+
+        window = find_window_by_name(
+            last_program
+        )
+
+        if window:
+
+            activate_window(window)
+
+            time.sleep(0.3)
+
+        else:
+
+            return (
+                f"Nie znalazłem otwartego okna "
+                f"{last_program}."
+            )
+
+    try:
+
+        # Kopiujemy tekst do schowka Windows.
+        pyperclip.copy(text)
+
+        time.sleep(0.1)
+
+        # Wklejamy Ctrl+V.
+        pyautogui.hotkey(
+            "ctrl",
+            "v"
+        )
+
+        time.sleep(0.1)
+
+        return "Tekst został wpisany."
+
+    except Exception as e:
+
+        return f"Błąd wpisywania tekstu: {e}"
+    
+def click_mouse(x, y):
+    try:
+        x = int(x)
+        y = int(y)
+
+        pyautogui.click(x, y)
+
+        return f"Kliknąłem w punkt ({x}, {y})."
+
+    except Exception as e:
+        return f"Błąd kliknięcia: {e}"
+
+def press_key(key):
+
+    key = key.strip().lower()
+
+    allowed = {
+        "enter",
+        "esc",
+        "escape",
+        "space",
+        "tab",
+        "backspace",
+        "up",
+        "down",
+        "left",
+        "right",
+        "delete",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
+    }
+
+    if key not in allowed:
+
+        return (
+            f"Klawisz {key} "
+            f"nie jest dostępny."
+        )
+
+    try:
+
+        if last_program:
+
+            window = find_window_by_name(
+                last_program
+            )
+
+            if window:
+                activate_window(window)
+
+        pyautogui.press(key)
+
+        return f"Nacisnąłem {key}."
+
+    except Exception as e:
+
+        return f"Błąd: {e}"
+
+def clean_ai_response(text):
+    if not text:
+        return ""
+
+    text = text.strip()
+
+    # Usuń <think>...</think>
+    text = re.sub(
+        r"<think>.*?</think>",
+        "",
+        text,
+        flags=re.DOTALL | re.IGNORECASE
+    )
+
+    # Usuń niedomknięty <think> na końcu odpowiedzi
+    text = re.sub(
+        r"<think>.*$",
+        "",
+        text,
+        flags=re.DOTALL | re.IGNORECASE
+    )
+
+    return text.strip()
+
+def analyze_screen():
+    try:
+        screenshot = ImageGrab.grab()
+
+        buffer = io.BytesIO()
+        screenshot.save(buffer, format="PNG")
+
+        image_data = base64.b64encode(
+            buffer.getvalue()
+        ).decode("utf-8")
+
+        response = ollama.chat(
+            model="qwen3-vl:8b",
+            keep_alive=-1,
+            think=False,
+            options={
+                "num_ctx": 4096,
+                "num_predict": 512,
+                "temperature": 0.2,
+            },
+            messages=[
+                {
+                    "role": "user",
+                    "content": (
+                        "Przeanalizuj obraz ekranu. "
+                        "Odpowiedz TYLKO krótkim opisem po polsku. "
+                        "Powiedz, jakie okna/programy są widoczne "
+                        "i które okno jest aktywne. "
+                        "Nie pokazuj toku rozumowania. "
+                        "Nie używaj znaczników <think>."
+                    ),
+                    "images": [image_data],
+                }
+            ],
+        )
+
+        message = response.get("message", {})
+
+        content = message.get("content", "")
+
+        if content:
+            content = clean_ai_response(content)
+
+        if content:
+            return content
+
+        # Diagnostyka - nie pokazujemy całego thinking użytkownikowi.
+        thinking = message.get("thinking", "")
+
+        if thinking:
+            return (
+                "Model vision wygenerował analizę, "
+                "ale nie zwrócił końcowej odpowiedzi. "
+                "Spróbujemy ponownie przy następnym zapytaniu."
+            )
+
+        return 
+
+    except Exception as e:
+        return f"Nie udało się przeanalizować ekranu: {e}"
+
+
+def click_target(target):
+    target = target.strip()
+    if not target:
+        return "Podaj opis celu do kliknięcia."
+
+    try:
+        screenshot = ImageGrab.grab()
+        screen_width, screen_height = screenshot.size
+
+        def parse_content(response):
+            content = response["message"]["content"].strip()
+            if content.startswith("```json"):
+                content = content[len("```json"):].strip()
+                if content.endswith("```"):
+                    content = content[:-3].strip()
+            elif content.startswith("```"):
+                content = content[3:].strip()
+                if content.endswith("```"):
+                    content = content[:-3].strip()
+            return json.loads(content)
+
+        def get_item(result):
+            if isinstance(result, list):
+                return result[0] if result else None
+            if isinstance(result, dict):
+                return result
+            return None
+
+        def validate_bbox(item, max_width, max_height):
+            if not isinstance(item, dict):
+                return None
+
+            bbox = item.get("bbox_2d")
+            if not isinstance(bbox, list) or len(bbox) != 4:
+                return None
+            if any(
+                isinstance(coordinate, bool)
+                or not isinstance(coordinate, (int, float))
+                or not math.isfinite(coordinate)
+                for coordinate in bbox
+            ):
+                return None
+
+            x1, y1, x2, y2 = bbox
+            if not (
+                x1 < x2
+                and y1 < y2
+                and x1 >= 0
+                and y1 >= 0
+                and x2 <= max_width
+                and y2 <= max_height
+            ):
+                return None
+            return bbox
+
+        def encode_png(image):
+            image_buffer = io.BytesIO()
+            image.save(image_buffer, format="PNG")
+            return base64.b64encode(image_buffer.getvalue()).decode("utf-8")
+
+        stage1_response = ollama.chat(
+            model="ahmadwaqar/mai-ui:2b",
+            stream=False,
+            keep_alive=-1,
+            options={
+                "num_predict": 128,
+                "temperature": 0.0,
+            },
+            format="json",
+            messages=[
+                {
+                    "role": "user",
+                    "content": (
+                        "Find the clickable UI element matching this target.\n"
+                        f"Target: {target}\n"
+                        "Return only JSON with:\n"
+                        '{"bbox_2d":[x1,y1,x2,y2],"label":"element name"}'
+                    ),
+                    "images": [encode_png(screenshot)],
+                }
+            ],
+        )
+
+        stage1_result = parse_content(stage1_response)
+        stage1_item = get_item(stage1_result)
+        if stage1_item is None and stage1_result == []:
+            return f"Nie znalazłem celu: {target}."
+
+        stage1_bbox = validate_bbox(
+            stage1_item, screen_width, screen_height
+        )
+        if stage1_bbox is None:
+            return "Nie klikam: etap 1 nie zwrócił poprawnego bbox_2d."
+
+        stage1_x1, stage1_y1, stage1_x2, stage1_y2 = stage1_bbox
+        print(f"DEBUG STAGE1 BBOX: {stage1_bbox}")
+
+        roi_left = max(0, int(math.floor(stage1_x1 - 100)))
+        roi_top = max(0, int(math.floor(stage1_y1 - 100)))
+        roi_right = min(screen_width, int(math.ceil(stage1_x2 + 100)))
+        roi_bottom = min(screen_height, int(math.ceil(stage1_y2 + 100)))
+        roi = screenshot.crop((roi_left, roi_top, roi_right, roi_bottom))
+        print(f"DEBUG ROI: {roi_left},{roi_top},{roi_right},{roi_bottom}")
+
+        stage2_prompt = (
+            "Find the exact target itself in this cropped screenshot.\n\n"
+            f"Target: {target}\n\n"
+            "The image is a cropped region of the original screen.\n"
+            "Return the bounding box of the TARGET ITSELF.\n"
+            "Do not estimate its position from the desktop grid.\n"
+            "Do not return a nearby icon.\n"
+            "Coordinates are pixels relative to THIS CROPPED IMAGE.\n"
+            "Return the smallest bounding box containing the visible target.\n\n"
+            "Return ONLY JSON:\n"
+            '{"bbox_2d":[x1,y1,x2,y2],"label":"element name"}'
+        )
+        stage2_response = ollama.chat(
+            model="ahmadwaqar/mai-ui:2b",
+            stream=False,
+            keep_alive=-1,
+            options={
+                "num_predict": 128,
+                "temperature": 0.0,
+            },
+            format="json",
+            messages=[
+                {
+                    "role": "user",
+                    "content": stage2_prompt,
+                    "images": [encode_png(roi)],
+                }
+            ],
+        )
+
+        stage2_content = stage2_response["message"]["content"]
+        print("DEBUG STAGE2 RAW CONTENT:", repr(stage2_content))
+        try:
+            stage2_result = parse_content(stage2_response)
+        except Exception:
+            print("DEBUG STAGE2 PARSE ERROR:", repr(stage2_content))
+            return "Diagnostyka etapu 2: parsowanie odpowiedzi nie powiodło się."
+
+        print("DEBUG STAGE2 RESULT:", repr(stage2_result))
+        print("DEBUG STAGE2 TYPE:", type(stage2_result).__name__)
+
+        stage2_item = get_item(stage2_result)
+        if stage2_item is None:
+            return "Nie klikam: etap 2 nie zwrócił poprawnego bbox_2d."
+
+        stage2_bbox_raw = (
+            stage2_item.get("bbox_2d")
+            if isinstance(stage2_item, dict)
+            else None
+        )
+        print(f"DEBUG ROI SIZE: {roi.width}x{roi.height}")
+        print(f"DEBUG STAGE2 RAW BBOX: {stage2_bbox_raw}")
+
+        if not isinstance(stage2_bbox_raw, list) or len(stage2_bbox_raw) != 4:
+            return "Nie klikam: etap 2 nie zwrócił poprawnego bbox_2d."
+
+        if any(
+            isinstance(coordinate, bool)
+            or not isinstance(coordinate, (int, float))
+            or not math.isfinite(coordinate)
+            for coordinate in stage2_bbox_raw
+        ):
+            return "Nie klikam: etap 2 nie zwrócił poprawnego bbox_2d."
+
+        raw_x1, raw_y1, raw_x2, raw_y2 = stage2_bbox_raw
+        # MAI-UI grounding coordinates use the documented 0..999 scale.
+        model_width = 999
+        model_height = 999
+        if not (
+            0 <= raw_x1 < raw_x2 <= model_width
+            and 0 <= raw_y1 < raw_y2 <= model_height
+        ):
+            return "Nie klikam: etap 2 zwrócił bbox poza skalą MAI-UI 0–999."
+
+        stage2_bbox_converted = [
+            raw_x1 / model_width * roi.width,
+            raw_y1 / model_height * roi.height,
+            raw_x2 / model_width * roi.width,
+            raw_y2 / model_height * roi.height,
+        ]
+        print(f"DEBUG STAGE2 CONVERTED BBOX: {stage2_bbox_converted}")
+
+        stage2_bbox_local = validate_bbox(
+            {"bbox_2d": stage2_bbox_converted}, roi.width, roi.height
+        )
+        if stage2_bbox_local is None:
+            return "Nie klikam: etap 2 nie zwrócił poprawnego bbox_2d."
+        print(f"DEBUG STAGE2 BBOX LOCAL: {stage2_bbox_local}")
+
+        local_x1, local_y1, local_x2, local_y2 = stage2_bbox_local
+        global_bbox = [
+            roi_left + local_x1,
+            roi_top + local_y1,
+            roi_left + local_x2,
+            roi_top + local_y2,
+        ]
+        global_bbox = validate_bbox(
+            {"bbox_2d": global_bbox}, screen_width, screen_height
+        )
+        if global_bbox is None:
+            return "Nie klikam: globalne bbox z etapu 2 jest poza ekranem."
+        print(f"DEBUG STAGE2 BBOX GLOBAL: {global_bbox}")
+
+        global_x1, global_y1, global_x2, global_y2 = global_bbox
+        x = int((global_x1 + global_x2) / 2)
+        y = int((global_y1 + global_y2) / 2)
+        if not (0 <= x < screen_width and 0 <= y < screen_height):
+            return "Nie klikam: punkt jest poza granicami ekranu."
+        print(f"DEBUG FINAL CLICK: {x},{y}")
+        pyautogui.click(x, y)
+
+        from PIL import ImageDraw
+
+        debug_image = screenshot.copy()
+        draw = ImageDraw.Draw(debug_image)
+        draw.rectangle(global_bbox, outline="red", width=3)
+        debug_image.save(r"C:\HALY\debug_bbox_stage2.png")
+
+        return f"Kliknąłem cel „{target}” w punkcie ({x}, {y})."
+
+    except (json.JSONDecodeError, TypeError, KeyError):
+        return "Nie klikam: model nie zwrócił poprawnego JSON."
+    except Exception as e:
+        return f"Nie udało się kliknąć celu: {e}"
+
+
+def execute_command(command):
+
+    command = command.strip()
+
+    command = command.replace(
+        "```",
+        ""
+    ).strip()
+
+    # This command is handled only when entered directly by the user.
+    match = re.fullmatch(
+        r"CLICK_TARGET\s*:\s*(.+)",
+        command,
+        re.IGNORECASE | re.DOTALL
+    )
+
+    if match:
+        return click_target(match.group(1))
+
+    # OPEN_PROGRAM
+
+    match = re.search(
+        r"OPEN_PROGRAM\s*:\s*([^\n]+)",
+        command,
+        re.IGNORECASE
+    )
+
+    if match:
+
+        return open_program(
+            match.group(1)
+        )
+
+    # OPEN_WEBSITE
+
+    match = re.search(
+        r"OPEN_WEBSITE\s*:\s*(https?://[^\s]+)",
+        command,
+        re.IGNORECASE
+    )
+
+    if match:
+
+        return open_website(
+            match.group(1)
+        )
+
+    # FOCUS_WINDOW
+
+    match = re.search(
+        r"FOCUS_WINDOW\s*:\s*([^\n]+)",
+        command,
+        re.IGNORECASE
+    )
+
+    if match:
+
+        return focus_window(
+            match.group(1)
+        )
+
+    # TYPE_TEXT
+
+    match = re.search(
+        r"TYPE_TEXT\s*:\s*(.+)",
+        command,
+        re.IGNORECASE
+    )
+
+    if match:
+
+        return type_text(
+            match.group(1)
+        )
+
+
+    # CLICK
+
+    match = re.search(
+        r"CLICK\s*:\s*(\d+)\s*,\s*(\d+)",
+        command,
+        re.IGNORECASE
+    )
+
+    if match:
+        return click_mouse(
+            match.group(1),
+            match.group(2)
+        )    
+
+    # PRESS_KEY
+
+    match = re.search(
+        r"PRESS_KEY\s*:\s*([^\n]+)",
+        command,
+        re.IGNORECASE
+    )
+
+    if match:
+
+        return press_key(
+            match.group(1)
+        )
+
+    # SCREEN_ANALYZE
+
+    if command.upper() == "SCREENSHOT_ANALYZE":
+        return analyze_screen()
+
+    # Natural language click commands are handled only when the
+    # user's direct input starts with "kliknij".
+    match = re.fullmatch(
+        r"kliknij(?:\s+na)?(?:\s+(.*))?",
+        command,
+        re.IGNORECASE | re.DOTALL
+    )
+
+    if match:
+        target = (match.group(1) or "").strip()
+        if not target:
+            return "Podaj opis celu do kliknięcia."
+        return click_target(target)
+
+    return None
+
+
+def extract_task_plan(answer):
+    command_pattern = re.compile(
+        r"^[ \t]*(?:"
+        r"SCREENSHOT_ANALYZE"
+        r"|OPEN_PROGRAM\s*:\s*[^\r\n]+"
+        r"|OPEN_WEBSITE\s*:\s*https?://[^\s\r\n]+"
+        r"|FOCUS_WINDOW\s*:\s*[^\r\n]+"
+        r"|TYPE_TEXT\s*:\s*[^\r\n]+"
+        r"|CLICK_TARGET\s*:\s*[^\r\n]+"
+        r"|CLICK\s*:\s*\d+\s*,\s*\d+"
+        r"|PRESS_KEY\s*:\s*[^\r\n]+"
+        r")[ \t]*$",
+        re.IGNORECASE | re.MULTILINE
+    )
+    conditional_pattern = re.compile(
+        r"^IF_STEP_(\d+)_STATUS=(success)\s*::\s*(.*?)\s*$",
+        re.IGNORECASE
+    )
+    steps = []
+    for line in answer.splitlines():
+        stripped_line = line.strip()
+        if stripped_line.upper().startswith("IF_STEP_"):
+            match = conditional_pattern.fullmatch(stripped_line)
+            if match:
+                command = match.group(3).strip()
+                step = {
+                    "command": command,
+                    "condition": {
+                        "step": int(match.group(1)),
+                        "status": "success",
+                    },
+                    "valid": bool(command and command_pattern.fullmatch(command)),
+                }
+                if not step["valid"]:
+                    step["validation_error"] = "Niepoprawna komenda warunkowa."
+            else:
+                command = stripped_line.split("::", 1)[1].strip() if "::" in stripped_line else ""
+                step = {
+                    "command": command,
+                    "condition": None,
+                    "valid": False,
+                    "validation_error": "Niepoprawna składnia warunku.",
+                }
+            steps.append(step)
+            continue
+
+        for match in command_pattern.finditer(line):
+            steps.append({"command": match.group(0).strip(), "condition": None, "valid": True})
+    return steps
+
+
+def classify_task_step_result(command, result):
+    if result is None:
+        return "failed", "Brak wyniku wykonania (None)."
+    if not isinstance(result, str) or not result.strip():
+        return "failed", f"Niepewny wynik wykonania: {result!r}"
+
+    message = result.strip()
+    failure_prefixes = (
+        "Nie znam programu:",
+        "Nie znalazłem pliku wykonywalnego programu:",
+        "Nie udało się uruchomić",
+        "Nie znalazłem otwartego okna",
+        "Nieprawidłowy adres strony.",
+        "Błąd:",
+        "Brak tekstu.",
+        "Błąd wpisywania tekstu:",
+        "Błąd kliknięcia:",
+        "Klawisz ",
+        "Nie udało się przeanalizować ekranu:",
+        "Podaj opis celu do kliknięcia.",
+        "Nie znalazłem celu:",
+        "Nie klikam:",
+        "Diagnostyka etapu 2:",
+        "Nie udało się kliknąć celu:",
+    )
+    if message.startswith(failure_prefixes):
+        return "failed", message
+
+    command_name = command.split(":", 1)[0].strip().upper()
+    success_prefixes = {
+        "OPEN_PROGRAM": ("Uruchomiłem ",),
+        "OPEN_WEBSITE": ("Otworzyłem stronę.",),
+        "FOCUS_WINDOW": ("Aktywowałem ",),
+        "TYPE_TEXT": ("Tekst został wpisany.",),
+        "CLICK_TARGET": ("Kliknąłem cel ",),
+        "CLICK": ("Kliknąłem w punkt ",),
+        "PRESS_KEY": ("Nacisnąłem ",),
+        "SCREENSHOT_ANALYZE": (),
+    }
+    if any(message.startswith(prefix) for prefix in success_prefixes.get(command_name, ())):
+        return "success", message
+    if command_name == "SCREENSHOT_ANALYZE":
+        if message.startswith("Model vision wygenerował analizę, "):
+            return "failed", message
+        return "success", message
+    return "failed", f"Niepewny wynik wykonania: {message}"
+
+
+def execute_task_plan(commands, progress_callback=None):
+    command_pattern = re.compile(
+        r"(?:"
+        r"SCREENSHOT_ANALYZE"
+        r"|OPEN_PROGRAM\s*:\s*[^\r\n]+"
+        r"|OPEN_WEBSITE\s*:\s*https?://[^\s\r\n]+"
+        r"|FOCUS_WINDOW\s*:\s*[^\r\n]+"
+        r"|TYPE_TEXT\s*:\s*[^\r\n]+"
+        r"|CLICK_TARGET\s*:\s*[^\r\n]+"
+        r"|CLICK\s*:\s*\d+\s*,\s*\d+"
+        r"|PRESS_KEY\s*:\s*[^\r\n]+"
+        r")",
+        re.IGNORECASE
+    )
+    total_steps = len(commands)
+    steps = []
+    failed = False
+    executed_steps = 0
+    for index, original_step in enumerate(commands, start=1):
+        if isinstance(original_step, str):
+            command = original_step.strip()
+            condition = None
+            valid = True
+            validation_error = None
+        elif isinstance(original_step, dict):
+            command = original_step.get("command", "")
+            command = command.strip() if isinstance(command, str) else repr(command)
+            condition = original_step.get("condition")
+            valid = original_step.get("valid", True)
+            validation_error = original_step.get("validation_error")
+        else:
+            command = repr(original_step)
+            condition = None
+            valid = False
+            validation_error = "Niepoprawny format kroku."
+        step = {
+            "step": index,
+            "total_steps": total_steps,
+            "command": command,
+            "condition": condition,
+            "status": None,
+            "result": None,
+            "message": "",
+            "skip_reason": None,
+        }
+        if failed:
+            step["status"] = "skipped"
+            step["message"] = "Pominięto z powodu wcześniejszego błędu."
+            step["skip_reason"] = "fail_fast"
+        elif not valid:
+            step["status"] = "failed"
+            step["message"] = validation_error or "Niepoprawna komenda."
+            step["skip_reason"] = "invalid_condition"
+            failed = True
+        elif condition is not None and (
+            not isinstance(condition, dict)
+            or not isinstance(condition.get("step"), int)
+            or condition.get("status") != "success"
+        ):
+            step["status"] = "failed"
+            step["message"] = "Niepoprawny warunek kroku."
+            step["skip_reason"] = "invalid_condition"
+            failed = True
+        elif condition is not None and condition["step"] >= index:
+            step["status"] = "failed"
+            step["message"] = "Warunek musi wskazywać wcześniejszy krok."
+            step["skip_reason"] = "invalid_condition"
+            failed = True
+        elif not command or not command_pattern.fullmatch(command):
+            step["status"] = "failed"
+            step["message"] = "Niepoprawna lub pusta komenda."
+            failed = True
+        else:
+            if progress_callback:
+                try:
+                    progress_callback(step, "started")
+                except Exception:
+                    pass
+            if condition is not None:
+                reference = condition["step"]
+                previous_step = steps[reference - 1] if 1 <= reference <= len(steps) else None
+                if previous_step is None or previous_step["status"] != "success":
+                    step["status"] = "skipped"
+                    step["message"] = "Pominięto: warunek wcześniejszego kroku nie został spełniony."
+                    step["skip_reason"] = "condition_not_met"
+            if step["status"] is None:
+                try:
+                    executed_steps += 1
+                    result = execute_command(command)
+                    step["result"] = result
+                    step["status"], step["message"] = classify_task_step_result(command, result)
+                except Exception as error:
+                    step["result"] = f"{type(error).__name__}: {error}"
+                    step["status"] = "failed"
+                    step["message"] = f"Wyjątek podczas wykonania: {type(error).__name__}: {error}"
+                if step["status"] == "failed":
+                    failed = True
+        steps.append(step)
+        if progress_callback:
+            try:
+                progress_callback(step, "completed")
+            except Exception:
+                pass
+
+    successful_steps = sum(step["status"] == "success" for step in steps)
+    failed_steps = sum(step["status"] == "failed" for step in steps)
+    skipped_steps = sum(step["status"] == "skipped" for step in steps)
+    return {
+        "status": "failed" if failed_steps else "success",
+        "total_steps": total_steps,
+        "executed_steps": executed_steps,
+        "successful_steps": successful_steps,
+        "failed_steps": failed_steps,
+        "skipped_steps": skipped_steps,
+        "steps": steps,
+    }
+
+
+def diagnose_task_failure(report):
+    def diagnosis(category, recoverable, confidence, failed_step=None,
+                  original_result=None, original_message=None, message=""):
+        return {
+            "category": category,
+            "recoverable": recoverable,
+            "confidence": confidence,
+            "failed_step": failed_step,
+            "original_result": original_result,
+            "original_message": original_message,
+            "diagnosis_message": message,
+        }
+
+    if not isinstance(report, dict) or not isinstance(report.get("steps"), list):
+        return diagnosis(
+            "unknown_error", False, 0.0,
+            message="Nie można zdiagnozować błędu: nieprawidłowy format raportu.",
+        )
+
+    failed_step = None
+    for step in report["steps"]:
+        if not isinstance(step, dict):
+            return diagnosis(
+                "unknown_error", False, 0.0,
+                message="Nie można zdiagnozować błędu: nieprawidłowy format kroku raportu.",
+            )
+        if step.get("status") == "failed":
+            failed_step = step
+            break
+
+    if failed_step is None:
+        return diagnosis(
+            "unknown_error", False, 0.0,
+            message="Raport nie zawiera nieudanego kroku do zdiagnozowania.",
+        )
+
+    result = failed_step.get("result")
+    original_message = failed_step.get("message")
+    text = original_message if isinstance(original_message, str) else ""
+    if not text and isinstance(result, str):
+        text = result
+
+    command = failed_step.get("command")
+    if (
+        isinstance(command, str)
+        and command.split(":", 1)[0].strip().upper() in {"PRESS_KEY", "OPEN_WEBSITE"}
+        and text.startswith("Błąd:")
+    ):
+        return diagnosis(
+            "execution_exception",
+            False,
+            0.75,
+            failed_step=failed_step.get("step"),
+            original_result=result,
+            original_message=original_message,
+            message="Komunikat wskazuje na wyjątek podczas wykonania tej komendy; przyczyna pozostaje niepewna.",
+        )
+
+    categories = (
+        ("program_not_found", (
+            "Nie znam programu:",
+            "Nie znalazłem pliku wykonywalnego programu:",
+        )),
+        ("program_launch_error", ("Nie udało się uruchomić",)),
+        ("window_not_found", ("Nie znalazłem otwartego okna",)),
+        ("invalid_argument", (
+            "Nieprawidłowy adres strony.",
+            "Brak tekstu.",
+            "Klawisz ",
+            "Niepoprawny format kroku.",
+            "Niepoprawna lub pusta komenda.",
+            "Niepoprawna komenda warunkowa.",
+            "Niepoprawna składnia warunku.",
+            "Niepoprawny warunek kroku.",
+            "Warunek musi wskazywać wcześniejszy krok.",
+        )),
+        ("ui_interaction_error", (
+            "Błąd wpisywania tekstu:",
+            "Błąd kliknięcia:",
+            "Podaj opis celu do kliknięcia.",
+            "Nie znalazłem celu:",
+            "Nie klikam:",
+            "Diagnostyka etapu 2:",
+            "Nie udało się kliknąć celu:",
+        )),
+        ("execution_exception", ("Wyjątek podczas wykonania:",)),
+    )
+
+    for category, prefixes in categories:
+        if text.startswith(prefixes):
+            recoverable = category != "execution_exception"
+            confidence = 0.95 if category != "ui_interaction_error" else 0.85
+            if category == "execution_exception":
+                message = "Wystąpił wyjątek wykonania; możliwość bezpiecznej naprawy jest niepewna."
+            elif category == "ui_interaction_error":
+                message = "Wykryto błąd interakcji z interfejsem; naprawa może być możliwa, ale wymaga ostrożności."
+            else:
+                message = "Rozpoznano typ błędu na podstawie komunikatu kroku; naprawa może być możliwa, ale nie jest gwarantowana."
+            return diagnosis(
+                category,
+                recoverable,
+                confidence,
+                failed_step=failed_step.get("step"),
+                original_result=result,
+                original_message=original_message,
+                message=message,
+            )
+
+    return diagnosis(
+        "unknown_error",
+        False,
+        0.0,
+        failed_step=failed_step.get("step"),
+        original_result=result,
+        original_message=original_message,
+        message="Nie rozpoznano przyczyny błędu na podstawie raportu.",
+    )
+
+
+def validate_recovery_plan(plan, report):
+    errors = []
+
+    def reject(message):
+        errors.append(message)
+
+    if not isinstance(plan, dict):
+        return {"valid": False, "errors": ["Plan musi być słownikiem."], "validated_plan": None}
+
+    required_plan_fields = {"version", "source_failure_step", "diagnosis", "steps"}
+    if set(plan) != required_plan_fields:
+        reject("Plan musi zawierać dokładnie wymagane pola: version, source_failure_step, diagnosis, steps.")
+    if type(plan.get("version")) is not int or plan.get("version") != 1:
+        reject("Nieobsługiwana lub niepoprawna wersja planu.")
+    source_failure_step = plan.get("source_failure_step")
+    if type(source_failure_step) is not int or source_failure_step < 1:
+        reject("source_failure_step musi być dodatnią liczbą całkowitą.")
+
+    diagnosis = plan.get("diagnosis")
+    diagnosis_fields = {
+        "category", "recoverable", "confidence", "original_result", "message"
+    }
+    valid_categories = {
+        "program_not_found", "program_launch_error", "window_not_found",
+        "invalid_argument", "ui_interaction_error", "execution_exception",
+        "unknown_error",
+    }
+    if not isinstance(diagnosis, dict):
+        reject("diagnosis musi być słownikiem.")
+    else:
+        if set(diagnosis) != diagnosis_fields:
+            reject("diagnosis nie zawiera dokładnie wymaganych pól.")
+        category = diagnosis.get("category")
+        if not isinstance(category, str) or category not in valid_categories:
+            reject("Niepoprawna kategoria diagnozy.")
+        if type(diagnosis.get("recoverable")) is not bool:
+            reject("diagnosis.recoverable musi być wartością bool.")
+        confidence = diagnosis.get("confidence")
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not math.isfinite(confidence)
+            or not 0 <= confidence <= 1
+        ):
+            reject("diagnosis.confidence musi być liczbą z zakresu 0..1.")
+        if diagnosis.get("original_result") is not None and not isinstance(diagnosis.get("original_result"), str):
+            reject("diagnosis.original_result musi być tekstem albo None.")
+        if not isinstance(diagnosis.get("message"), str):
+            reject("diagnosis.message musi być tekstem.")
+
+    if not isinstance(report, dict) or not isinstance(report.get("steps"), list):
+        reject("Raport źródłowy ma niepoprawny format.")
+        report_steps = []
+    else:
+        report_steps = report["steps"]
+        for source_step in report_steps:
+            if (
+                not isinstance(source_step, dict)
+                or type(source_step.get("step")) is not int
+                or source_step.get("step") < 1
+                or not isinstance(source_step.get("status"), str)
+                or source_step.get("status") not in {"success", "failed", "skipped"}
+                or not isinstance(source_step.get("command"), str)
+            ):
+                reject("Raport źródłowy zawiera krok o niepoprawnym formacie.")
+                break
+        if type(source_failure_step) is int and source_failure_step > 0:
+            matching_failure = any(
+                isinstance(source_step, dict)
+                and source_step.get("step") == source_failure_step
+                and source_step.get("status") == "failed"
+                for source_step in report_steps
+            )
+            if not matching_failure:
+                reject("source_failure_step nie wskazuje nieudanego kroku raportu.")
+
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        reject("steps musi być listą.")
+        steps = []
+    elif not steps:
+        reject("Plan naprawczy musi zawierać co najmniej jeden krok.")
+
+    command_pattern = re.compile(
+        r"(?:"
+        r"OPEN_PROGRAM\s*:\s*[^\r\n]+"
+        r"|OPEN_WEBSITE\s*:\s*https?://[^\s\r\n]+"
+        r"|FOCUS_WINDOW\s*:\s*[^\r\n]+"
+        r"|TYPE_TEXT\s*:\s*[^\r\n]+"
+        r"|CLICK_TARGET\s*:\s*[^\r\n]+"
+        r"|CLICK\s*:\s*\d+\s*,\s*\d+"
+        r"|PRESS_KEY\s*:\s*[^\r\n]+"
+        r"|SCREENSHOT_ANALYZE"
+        r")",
+        re.IGNORECASE,
+    )
+    allowed_keys = {
+        "enter", "esc", "escape", "space", "tab", "backspace", "up",
+        "down", "left", "right", "delete", "home", "end", "pageup", "pagedown",
+    }
+    def normalize_command(command):
+        collapsed = " ".join(command.split()).strip()
+        command_name, separator, argument = collapsed.partition(":")
+        if not separator:
+            return collapsed.casefold()
+        command_name = command_name.strip().casefold()
+        argument = argument.strip().casefold()
+        if command_name == "click":
+            argument = re.sub(r"\s*,\s*", ",", argument)
+        return f"{command_name}:{argument}"
+
+    prior_commands = {
+        normalize_command(source_step.get("command", ""))
+        for source_step in report_steps
+        if isinstance(source_step, dict)
+        and isinstance(source_step.get("status"), str)
+        and source_step.get("status") in {"success", "failed"}
+        and isinstance(source_step.get("command"), str)
+    }
+
+    for index, step in enumerate(steps, start=1):
+        if not isinstance(step, dict):
+            reject(f"Krok {index} musi być słownikiem.")
+            continue
+        if set(step) != {"command", "condition", "purpose"}:
+            reject(f"Krok {index} musi zawierać dokładnie command, condition i purpose.")
+        command = step.get("command")
+        command_to_validate = command.strip() if isinstance(command, str) else command
+        if not isinstance(command_to_validate, str) or not command_pattern.fullmatch(command_to_validate):
+            reject(f"Krok {index} zawiera nieobsługiwaną komendę lub błędne argumenty.")
+            command = None
+        elif command_to_validate.upper() != "SCREENSHOT_ANALYZE":
+            command_name, argument = command_to_validate.split(":", 1)
+            argument = argument.strip()
+            if not argument:
+                reject(f"Krok {index} ma pusty argument komendy.")
+            if command_name.strip().upper() == "PRESS_KEY" and argument.casefold() not in allowed_keys:
+                reject(f"Krok {index} zawiera niedozwolony klawisz.")
+        if isinstance(command, str):
+            normalized_command = normalize_command(command_to_validate)
+            if normalized_command in prior_commands:
+                reject(f"Krok {index} powtarza komendę wykonaną już w planie źródłowym.")
+        if not isinstance(step.get("purpose"), str) or not step.get("purpose").strip():
+            reject(f"Krok {index}.purpose musi być niepustym tekstem.")
+
+        condition = step.get("condition")
+        if condition is not None:
+            if not isinstance(condition, dict) or set(condition) != {"step", "status"}:
+                reject(f"Krok {index} ma niepoprawny warunek.")
+            elif type(condition.get("step")) is not int:
+                reject(f"Krok {index} condition.step musi być liczbą całkowitą, nie bool.")
+            elif condition["step"] < 1 or condition["step"] >= index:
+                reject(f"Krok {index} może odwoływać się wyłącznie do wcześniejszego kroku recovery.")
+            elif condition.get("status") != "success":
+                reject(f"Krok {index} obsługuje wyłącznie warunek status=success.")
+
+    if errors:
+        return {"valid": False, "errors": errors, "validated_plan": None}
+
+    validated_plan = json.loads(json.dumps(plan, ensure_ascii=False))
+    return {"valid": True, "errors": [], "validated_plan": validated_plan}
+
+
+print()
+print("================================")
+print("          HALY ONLINE")
+print("================================")
+print()
+print("HALY: System uruchomiony.")
+print("HALY: Czekam na polecenie.")
+print("Wpisz 'exit', aby zakończyć.")
+print()
+
+
+conversation = []
+
+
+while True:
+
+    user_input = input(
+        "TY: "
+    ).strip()
+
+    if not user_input:
+        continue
+
+    if user_input.lower() == "exit":
+
+        print("HALY: Do zobaczenia.")
+
+        break
+    
+    # ========================================================
+    # BEZPOŚREDNIE KOMENDY
+    # ========================================================
+
+    direct_command = execute_command(user_input)
+
+    if direct_command is not None:
+        print()
+        print("HALY:", direct_command)
+        print()
+        continue
+
+    # ========================================================
+    # BEZPOŚREDNIA ANALIZA EKRANU
+    # ========================================================
+
+    screen_commands = [
+        "co widzisz na ekranie",
+        "co widzisz",
+        "opisz ekran",
+        "opisz co widzisz",
+        "co jest na ekranie",
+        "co znajduje się na ekranie",
+        "zobacz ekran",
+        "spójrz na ekran",
+    ]
+
+    if user_input.lower() in screen_commands:
+
+        print("HALY: Patrzę na ekran...")
+
+        result = analyze_screen()
+
+        print()
+        print("HALY:", result)
+        print()
+
+        continue
+
+    conversation.append({
+        "role": "user",
+        "content": user_input
+    })
+
+    try:
+
+        response = ollama.chat(
+
+            model=MODEL,
+
+            messages=[
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT
+                },
+
+                *conversation
+            ]
+        )
+
+        message = response.get("message", {})
+        answer = clean_ai_response(
+    	    message.get("content") or ""
+	)
+
+
+        answer = answer.replace(
+            "```",
+            ""
+        ).strip()
+
+        if not answer:
+            answer = "Nie otrzymałem odpowiedzi od modelu."
+
+        commands = extract_task_plan(answer)
+
+        if commands:
+            print(f"HALY: Rozpoczynam plan ({len(commands)} kroków).")
+
+            def report_plan_progress(step, event):
+                if event == "started":
+                    print(f"HALY: Krok {step['step']}/{step['total_steps']}: {step['command']}")
+                elif step["skip_reason"] == "condition_not_met":
+                    print(f"HALY: Krok {step['step']} pominięty: warunek niespełniony.")
+                elif step["skip_reason"] == "fail_fast":
+                    print(f"HALY: Krok {step['step']} pominięty: Fail Fast.")
+                elif step["skip_reason"] == "invalid_condition":
+                    print(f"HALY: Krok {step['step']} ma błędny warunek: {step['message']}")
+                else:
+                    print(f"HALY: Krok {step['step']} {step['status'].upper()}: {step['message']}")
+
+            report = execute_task_plan(commands, report_plan_progress)
+            if report["failed_steps"]:
+                print("HALY: Plan zatrzymany po nieudanym kroku.")
+            print(
+                "HALY: Podsumowanie planu: "
+                f"status={report['status']}, "
+                f"wykonane={report['executed_steps']}, "
+                f"sukcesy={report['successful_steps']}, "
+                f"błędy={report['failed_steps']}, "
+                f"pominięte={report['skipped_steps']}."
+            )
+
+        else:
+
+            print()
+            print(
+                "HALY:",
+                answer
+            )
+            print()
+
+        conversation.append({
+            "role": "assistant",
+            "content": answer
+        })
+
+    except Exception as e:
+
+        print()
+        print(
+            "HALY: Wystąpił błąd:",
+            e
+        )
+        print()
