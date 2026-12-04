@@ -7,7 +7,7 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from haly_test_support import load_haly
+from tests.haly_test_support import load_haly
 
 NS = load_haly(
     {"parse_recovery_response", "generate_recovery_plan", "build_recovery_messages",

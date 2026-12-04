@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest.mock import MagicMock
 
-from haly_test_support import load_haly
+from tests.haly_test_support import load_haly
 
 
 class FakeWindow:

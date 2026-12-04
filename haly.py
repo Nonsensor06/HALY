@@ -347,8 +347,8 @@ PROGRAMS = {
     "visual studio code": "Code.exe",
 }
 
-# Folder na obrazy diagnostyczne CLICK_TARGET (obok haly.py).
-DEBUG_DIR = os.path.dirname(os.path.abspath(__file__))
+# Folder na obrazy diagnostyczne CLICK_TARGET (debug/ obok haly.py).
+DEBUG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug")
 
 # Jedna wspólna gramatyka komend planu (extract / execute / validate).
 COMMAND_PATTERN_BODY = (
@@ -1258,6 +1258,7 @@ def click_target(target):
             debug_image = screenshot.copy()
             draw = ImageDraw.Draw(debug_image)
             draw.rectangle(global_bbox, outline="red", width=3)
+            os.makedirs(DEBUG_DIR, exist_ok=True)
             debug_image.save(os.path.join(DEBUG_DIR, "debug_bbox_stage2.png"))
         except Exception as debug_error:
             print(f"DEBUG BBOX IMAGE NOT SAVED: {debug_error}")

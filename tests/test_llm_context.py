@@ -4,7 +4,7 @@ przycinanie historii i budowa wiadomości. Bez Ollamy i bez okien.
 """
 import unittest
 
-from haly_test_support import load_haly
+from tests.haly_test_support import load_haly
 
 NS = load_haly(
     {"describe_desktop_state", "summarize_report_for_model", "trim_conversation",

@@ -11,11 +11,11 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock
 
-from haly_test_support import load_haly
+from tests.haly_test_support import PROJECT_DIR, load_haly
 from skills._base import Skill, SkillCommand, SkillResult, fail, ok
 from skills._registry import SkillRegistry
 
-SKILLS_DIR = Path(__file__).with_name("skills")
+SKILLS_DIR = PROJECT_DIR / "skills"
 CORE = {"OPEN_PROGRAM", "TYPE_TEXT", "CLICK", "PRESS_KEY"}
 
 # Ostrzeżenia rejestru (zepsute pliki testowe) nie zaśmiecają wyniku testów.

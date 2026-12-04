@@ -1,6 +1,6 @@
 import unittest
 
-from haly_test_support import load_haly
+from tests.haly_test_support import load_haly
 
 
 extract_task_plan = load_haly({"extract_task_plan"})["extract_task_plan"]

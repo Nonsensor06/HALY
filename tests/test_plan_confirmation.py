@@ -3,7 +3,7 @@ Testy bramki potwierdzenia dla planów zawierających kliknięcia.
 """
 import unittest
 
-from haly_test_support import load_haly
+from tests.haly_test_support import load_haly
 
 NS = load_haly(
     {"plan_requires_confirmation", "is_explicit_approval", "describe_plan_step",

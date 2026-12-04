@@ -5,7 +5,7 @@ atrapami - żadne kliknięcie, klawisz ani program nie jest uruchamiany.
 import unittest
 from unittest.mock import Mock
 
-from haly_test_support import load_haly
+from tests.haly_test_support import load_haly
 
 DESKTOP_FUNCTIONS = (
     "click_target", "open_program", "open_website", "focus_window",

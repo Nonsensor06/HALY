@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 
 from PIL import Image
 
-from haly_test_support import load_haly
+from tests.haly_test_support import load_haly
 
 SCREEN = (1920, 1080)
 

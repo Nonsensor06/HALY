@@ -20,6 +20,8 @@ All AI models run on your own machine through [Ollama](https://ollama.com). No c
 - **Command queue.** Separate several commands with `;` and HALY runs them in order. If one fails, the rest of the queue is dropped.
 - **Recovery proposals.** When a plan fails, HALY diagnoses the error and suggests another approach. For now these proposals are **only displayed, never executed**.
 - **Asks when unsure.** If a request could mean two different actions, HALY asks one short clarifying question instead of guessing.
+- **Skills (plugins).** Drop a `.py` file into `skills/` and HALY picks up its commands at startup (see [Skills](#skills)).
+- **Action log.** Every request, model answer, plan step and confirmation is written to `logs/haly.log`.
 
 ---
 
@@ -55,7 +57,7 @@ ollama pull ahmadwaqar/mai-ui:2b
 ### Python packages
 
 ```bash
-pip install ollama pyautogui psutil pygetwindow pillow pyperclip
+pip install ollama pyautogui psutil pygetwindow pillow pyperclip pywin32
 ```
 
 ---
@@ -66,7 +68,17 @@ pip install ollama pyautogui psutil pygetwindow pillow pyperclip
 python haly.py
 ```
 
-HALY then waits for input at the `TY:` prompt. Type `exit` to quit.
+HALY then waits for input at the `TY:` prompt. Type `exit` to quit. On Windows you can also double-click `start_haly.bat`, which activates `.venv` and starts HALY.
+
+### Running the tests
+
+From the project folder:
+
+```bash
+python -m unittest
+```
+
+The tests are deterministic and mock everything external: they never click, type, open programs or call Ollama.
 
 ---
 
@@ -98,6 +110,21 @@ You can also type a tool command directly (for example `PRESS_KEY:enter`). It th
 | `CLICK_TARGET:description` | Finds a visible UI element from its description and clicks it. |
 | `CLICK:x,y` | Clicks at absolute screen coordinates. This is for direct use only; the model is told never to output coordinates. |
 | `SCREENSHOT_ANALYZE` | Describes the current screen. |
+| `GET_TIME`, `GET_DATE` | Current time and date (from the `time_skill` skill). |
+
+---
+
+## Skills
+
+A skill is a Python file in `skills/` with a class that subclasses `Skill` (see `skills/_base.py` for a commented example). Each skill declares its commands: a name in `UPPER_CASE` with at least one underscore, a short description for the model, an optional argument and whether the command needs your confirmation.
+
+At startup HALY:
+
+- loads every `skills/*.py` file except those starting with `_`,
+- rejects commands that clash with built-in or already loaded ones,
+- adds the new commands to the command grammar and to the system prompt.
+
+A broken skill doesn't stop HALY. You get a warning at startup and the details go to the log.
 
 ---
 
@@ -108,7 +135,7 @@ You can also type a tool command directly (for example `PRESS_KEY:enter`). It th
 1. **Screenshot.** HALY captures the screen and paints over its own console window, so the model can't match text inside it.
 2. **Stage 1.** `mai-ui:2b` finds a rough bounding box for the target on the full screenshot. The model returns coordinates on a 0–999 scale, which HALY converts to pixels.
 3. **Stage 2.** HALY crops the region around that box with a 100 px margin and asks the model again for a precise box inside the crop.
-4. **Click.** HALY maps the result back to screen coordinates and clicks the centre of the box. It saves a diagnostic image, `debug_bbox_stage2.png`, next to `haly.py`.
+4. **Click.** HALY maps the result back to screen coordinates and clicks the centre of the box. It saves a diagnostic image, `debug/debug_bbox_stage2.png`.
 
 ---
 
@@ -121,17 +148,23 @@ These settings are at the top of `haly.py` or close to where they are used:
 - `ALLOWED_KEYS`: the keys `PRESS_KEY` is allowed to press
 - `LLM_OPTIONS`: Ollama options for the main model (default `num_ctx: 8192`)
 - `MAX_CONVERSATION_MESSAGES`: how many messages of history are kept (default 20)
-- `CONFIRM_REQUIRED_COMMANDS`: commands that need your confirmation before they run (`CLICK_TARGET`, `CLICK`)
+- `CONFIRM_REQUIRED_COMMANDS`: commands that need your confirmation before they run (`CLICK_TARGET`, `CLICK`, plus skill commands marked as needing confirmation)
 
 ---
 
 ## Repository layout
 
 ```
-haly.py                                        # current version of the assistant
-backup_v4.2_2026-12-04/haly.py                 # snapshot of version 4.2
-backups/2026-12-04_dzialajacy_click_target/    # snapshot with a working CLICK_TARGET
+haly.py              # the assistant: main loop, built-in commands, planner
+start_haly.bat       # Windows launcher (activates .venv, runs haly.py)
+skills/              # skills loaded automatically at startup
+  _base.py           #   Skill base class and an example
+  _registry.py       #   discovery, validation and dispatch of skill commands
+  time_skill.py      #   GET_TIME, GET_DATE
+tests/               # unit tests (python -m unittest)
 ```
+
+Created locally and not committed: `.env`, `.venv/`, `logs/` (action log), `debug/` (diagnostic screenshots) and `backups/` (local snapshots).
 
 ---
 
@@ -141,7 +174,7 @@ HALY controls your real mouse and keyboard. To keep that safe:
 
 - Window titles in the desktop state are treated as **data, not instructions**, which guards against prompt injection through window titles.
 - A command name only counts when it starts the line, so text passed to `TYPE_TEXT` can't trigger another command.
-- Plans that contain clicks always need your confirmation.
+- Plans that contain clicks always need your confirmation. So do skill commands marked as dangerous, even when you type them directly.
 - Recovery plans are only shown to you and are never run automatically.
 - PyAutoGUI's failsafe works as usual: move the mouse into a corner of the screen to abort.
 

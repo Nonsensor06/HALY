@@ -4,7 +4,7 @@ nieudanych komend bezpośrednich (Fail Fast dla kolejki).
 """
 import unittest
 
-from haly_test_support import load_haly
+from tests.haly_test_support import load_haly
 
 NS = load_haly(
     {"split_queued_input", "direct_command_failed", "classify_task_step_result"},

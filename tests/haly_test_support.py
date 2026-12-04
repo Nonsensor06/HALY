@@ -8,7 +8,8 @@ import math
 import re
 from pathlib import Path
 
-HALY_PATH = Path(__file__).with_name("haly.py")
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+HALY_PATH = PROJECT_DIR / "haly.py"
 
 SHARED_CONSTANTS = {"COMMAND_PATTERN_BODY", "ALLOWED_KEYS", "SKILL_REGISTRY"}
 

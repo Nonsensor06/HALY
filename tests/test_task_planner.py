@@ -2,7 +2,7 @@ import copy
 import unittest
 from unittest.mock import Mock, patch
 
-from haly_test_support import load_haly
+from tests.haly_test_support import load_haly
 
 
 PLANNER = load_haly({
