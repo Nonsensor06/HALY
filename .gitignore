@@ -1,0 +1,21 @@
+# Sekrety - nigdy do repozytorium
+.env
+
+# Środowisko i pliki generowane
+.venv/
+__pycache__/
+*.pyc
+
+# Logi HALY (zawierają Twoje polecenia i odpowiedzi)
+logs/
+
+# Lokalne kopie zapasowe i stare wersje (historia jest w gicie)
+backups/
+backup_v4.2_2026-12-04/test_*.py
+haly1.0.py
+haly1.py
+haly2.py
+haly_backup.py
+
+# Obrazy diagnostyczne CLICK_TARGET (zrzuty Twojego ekranu)
+debug_bbox*.png
